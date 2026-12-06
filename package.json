@@ -1,0 +1,42 @@
+{
+  "name": "subtranslate-xbox",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Xbox Remote Play canlı Türkçe altyazı çeviri ve GTA 6 paket motoru",
+  "type": "module",
+  "scripts": {
+    "build:ocr": "swiftc -O ocr/vision-ocr.swift -o ocr/vision-ocr -framework Vision -framework AppKit -framework CoreImage",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite --port 5173 --host",
+    "dev": "concurrently -n API,UI -c cyan,magenta \"npm run dev:server\" \"npm run dev:client\"",
+    "build:client": "vite build",
+    "build": "npm run build:ocr && npm run build:client",
+    "start": "NODE_ENV=production tsx server/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.475.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "uuid": "^11.1.0",
+    "ws": "^8.18.0",
+    "xal-node": "^1.1.5"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.13.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.5.14",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.1.0"
+  }
+}

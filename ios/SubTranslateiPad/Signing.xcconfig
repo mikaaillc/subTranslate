@@ -1,0 +1,6 @@
+// Safe public defaults for Xcode signing.
+// For local builds, copy LocalSigning.xcconfig.example -> LocalSigning.xcconfig (gitignored).
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.subtranslate.ipad
+
+#include? "LocalSigning.xcconfig"

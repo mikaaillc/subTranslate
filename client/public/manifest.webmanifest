@@ -1,0 +1,18 @@
+{
+  "name": "SubTranslate Xbox — GTA 6 Canlı Altyazı",
+  "short_name": "SubTranslate",
+  "description": "Xbox Remote Play canlı Türkçe altyazı ve GTA 6 paket motoru",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

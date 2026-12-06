@@ -1,0 +1,31 @@
+node_modules/
+dist/
+data/
+.env
+.env.*
+!.env.example
+
+# Xcode / iOS build outputs & personal signing
+ios/build/
+ios/SubTranslateiPad/build/
+ios/SubTranslateiPad/Resources/web/
+ios/SubTranslateiPad/LocalSigning.xcconfig
+**/xcuserdata/
+*.xcuserstate
+*.mobileprovision
+*.p12
+*.cer
+
+# Compiled OCR helper & local runtime caches/DBs
+ocr/vision-ocr
+packs/gta6-user-cache.json
+packs/custom/
+*.db
+*.db-shm
+*.db-wal
+*.tokens.json
+settings.json
+
+# OS / Logs
+.DS_Store
+*.log
