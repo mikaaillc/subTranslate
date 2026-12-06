@@ -47,10 +47,19 @@ export interface XboxConsoleInfo {
   wirelessWarning?: boolean
 }
 
+export interface XboxRegionInfo {
+  name: string
+  baseUri: string
+  isDefault: boolean
+}
+
 export interface XboxAuthStatus {
   authenticated: boolean
   hasXHomeToken: boolean
+  regionName?: string
   regionHost?: string
+  preferredRegionUri?: string
+  regions?: XboxRegionInfo[]
   method?: string
   error?: string
   pendingAuth?: {

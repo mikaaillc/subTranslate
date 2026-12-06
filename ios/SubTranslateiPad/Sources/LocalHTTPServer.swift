@@ -192,6 +192,7 @@ final class LocalHTTPServer {
                     self.restarting = false
                     self.stateLock.unlock()
                     print("[LocalHTTPServer] Ready on \(Self.baseURL)")
+                    Task { await self.xbox.hydrateIfNeeded() }
                 case .failed(let err):
                     print("[LocalHTTPServer] Listener failed: \(err) — auto-restarting...")
                     self.scheduleRestart()
@@ -623,6 +624,16 @@ final class LocalHTTPServer {
         if method == "POST" && path == "/api/xbox/auth/logout" {
             await xbox.logout()
             return .json(await xbox.getStatus())
+        }
+
+        if method == "PUT" && path == "/api/xbox/region" {
+            let json = parseJSON(body)
+            let baseUri = json["baseUri"] as? String ?? ""
+            do {
+                return .json(try await xbox.setRegion(baseUri: baseUri))
+            } catch {
+                return .error(error.localizedDescription, status: 400)
+            }
         }
 
         if method == "GET" && path == "/api/xbox/consoles" {

@@ -122,6 +122,7 @@ export const StudioPage: React.FC = () => {
   const [packStats, setPackStats] = useState<PackStats | null>(null)
 
   // Video, Audio & OCR state
+  const stageRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioStreamRef = useRef<MediaStream | null>(null)
   const [sourceMode, setSourceMode] = useState<VideoSourceMode>('none')
@@ -129,6 +130,13 @@ export const StudioPage: React.FC = () => {
   const [showRoiBoxes, setShowRoiBoxes] = useState(true)
   const [showVideoOverlay, setShowVideoOverlay] = useState(true)
   const [isCinemaMode, setIsCinemaMode] = useState(false)
+  const [videoFit, setVideoFit] = useState<'cover' | 'contain'>(() => {
+    try {
+      return localStorage.getItem('subtranslate_video_fit') === 'contain' ? 'contain' : 'cover'
+    } catch {
+      return 'cover'
+    }
+  })
   const [isMuted, setIsMuted] = useState(false)
   const [volume, setVolume] = useState(1)
   const [hasAudioTrack, setHasAudioTrack] = useState(false)
@@ -219,7 +227,7 @@ export const StudioPage: React.FC = () => {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rois: nextRois, hidden: nextHidden }),
-      }).catch(() => {})
+      }).catch(() => { })
     }, 250)
   }, [])
 
@@ -386,7 +394,7 @@ export const StudioPage: React.FC = () => {
       fetch('/api/packs/stats')
         .then((r) => (r.ok ? r.json() : null))
         .then((s) => s && setPackStats(s as PackStats))
-        .catch(() => {})
+        .catch(() => { })
     }
   }, [tab, packQuery, packSort, searchPacks])
 
@@ -448,8 +456,8 @@ export const StudioPage: React.FC = () => {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       if (AudioCtx) {
         const ctx = new AudioCtx()
-        if (ctx.state === 'suspended') ctx.resume().catch(() => {})
-        setTimeout(() => ctx.close().catch(() => {}), 300)
+        if (ctx.state === 'suspended') ctx.resume().catch(() => { })
+        setTimeout(() => ctx.close().catch(() => { }), 300)
       }
     } catch {
       // ignore
@@ -464,7 +472,7 @@ export const StudioPage: React.FC = () => {
         .then(() => setAudioBlocked(false))
         .catch(() => {
           vEl.muted = true
-          vEl.play().catch(() => {})
+          vEl.play().catch(() => { })
           setAudioBlocked(true)
         })
     } else {
@@ -557,6 +565,9 @@ export const StudioPage: React.FC = () => {
     setAudioLevel(0)
     setXboxStats(null)
     setIsCinemaMode(false)
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => { })
+    }
     setSourceMode('none')
   }, [])
 
@@ -579,7 +590,7 @@ export const StudioPage: React.FC = () => {
           .catch(() => {
             if (mode === 'xbox') {
               v.muted = true
-              v.play().catch(() => {})
+              v.play().catch(() => { })
               setAudioBlocked(true)
             }
           })
@@ -649,6 +660,83 @@ export const StudioPage: React.FC = () => {
     }
   }
 
+  const enterFullscreen = useCallback(async () => {
+    setIsCinemaMode(true)
+    const el = stageRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void
+    }) | null
+    if (!el) return
+    try {
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen()
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await el.webkitRequestFullscreen()
+      }
+    } catch {
+      // iPadOS WKWebView/Safari falls back cleanly to CSS .cinema-mode (100dvw x 100dvh)
+    }
+  }, [])
+
+  const exitFullscreen = useCallback(async () => {
+    setIsCinemaMode(false)
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null
+      webkitExitFullscreen?: () => Promise<void> | void
+    }
+    try {
+      if (doc.fullscreenElement && typeof doc.exitFullscreen === 'function') {
+        await doc.exitFullscreen()
+      } else if (doc.webkitFullscreenElement && typeof doc.webkitExitFullscreen === 'function') {
+        await doc.webkitExitFullscreen()
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const toggleVideoFit = useCallback(() => {
+    setVideoFit((prev) => {
+      const next = prev === 'cover' ? 'contain' : 'cover'
+      try {
+        localStorage.setItem('subtranslate_video_fit', next)
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }, [])
+
+  // Keep isCinemaMode in sync with browser OS fullscreen (e.g. ESC key) & prevent page scrollbars
+  useEffect(() => {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null }
+    const onFsChange = () => {
+      const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement)
+      setIsCinemaMode(active)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isCinemaMode && !(doc.fullscreenElement || doc.webkitFullscreenElement)) {
+        setIsCinemaMode(false)
+      }
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    document.addEventListener('webkitfullscreenchange', onFsChange)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      document.removeEventListener('webkitfullscreenchange', onFsChange)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [isCinemaMode])
+
+  useEffect(() => {
+    if (!isCinemaMode) return
+    const prev = document.documentElement.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+    return () => {
+      document.documentElement.style.overflow = prev
+    }
+  }, [isCinemaMode])
+
   const loadConsoles = async () => {
     setLoadingConsoles(true)
     try {
@@ -656,10 +744,29 @@ export const StudioPage: React.FC = () => {
       const data = (await res.json()) as { consoles?: XboxConsoleInfo[]; error?: string }
       if (!res.ok) throw new Error(data.error || 'Konsollar yüklenemedi')
       setConsoles(data.consoles || [])
+      // Refresh auth status so xHome region & region list stay synced on both iPad and Mac
+      const stRes = await fetch('/api/xbox/status')
+      if (stRes.ok) setXboxAuth((await stRes.json()) as XboxAuthStatus)
     } catch (err) {
       setXboxDetail(err instanceof Error ? err.message : String(err))
     } finally {
       setLoadingConsoles(false)
+    }
+  }
+
+  const changeXboxRegion = async (baseUri: string) => {
+    try {
+      const res = await fetch('/api/xbox/region', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUri }),
+      })
+      if (res.ok) {
+        setXboxAuth((await res.json()) as XboxAuthStatus)
+        if (consoles.length > 0) void loadConsoles()
+      }
+    } catch (err) {
+      setXboxDetail(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -704,9 +811,9 @@ export const StudioPage: React.FC = () => {
     }
     nav.wakeLock?.request('screen').then((s) => {
       lock = s
-    }).catch(() => {})
+    }).catch(() => { })
     return () => {
-      lock?.release().catch(() => {})
+      lock?.release().catch(() => { })
     }
   }, [sourceMode])
 
@@ -1051,21 +1158,21 @@ export const StudioPage: React.FC = () => {
     const next: RoiBox[] =
       preset === 'gta6'
         ? [
-            { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.05, y: 0.78, w: 0.90, h: 0.18 },
+          { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.05, y: 0.78, w: 0.90, h: 0.18 },
+          { id: 'objective', label: 'Görev / Üst Sol', enabled: false, x: 0.02, y: 0.03, w: 0.38, h: 0.12 },
+          { id: 'phone', label: 'GTA 6 Telefon', enabled: false, x: 0.72, y: 0.45, w: 0.25, h: 0.48 },
+        ]
+        : preset === 'sub-only'
+          ? [
+            { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.04, y: 0.77, w: 0.92, h: 0.19 },
             { id: 'objective', label: 'Görev / Üst Sol', enabled: false, x: 0.02, y: 0.03, w: 0.38, h: 0.12 },
             { id: 'phone', label: 'GTA 6 Telefon', enabled: false, x: 0.72, y: 0.45, w: 0.25, h: 0.48 },
           ]
-        : preset === 'sub-only'
-          ? [
-              { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.04, y: 0.77, w: 0.92, h: 0.19 },
-              { id: 'objective', label: 'Görev / Üst Sol', enabled: false, x: 0.02, y: 0.03, w: 0.38, h: 0.12 },
-              { id: 'phone', label: 'GTA 6 Telefon', enabled: false, x: 0.72, y: 0.45, w: 0.25, h: 0.48 },
-            ]
           : [
-              { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.05, y: 0.78, w: 0.90, h: 0.18 },
-              { id: 'objective', label: 'Görev / Üst Sol', enabled: true, x: 0.02, y: 0.03, w: 0.38, h: 0.12 },
-              { id: 'phone', label: 'GTA 6 Telefon', enabled: true, x: 0.73, y: 0.44, w: 0.24, h: 0.48 },
-            ]
+            { id: 'subtitle', label: 'Altyazı Kutusu', enabled: true, x: 0.05, y: 0.78, w: 0.90, h: 0.18 },
+            { id: 'objective', label: 'Görev / Üst Sol', enabled: true, x: 0.02, y: 0.03, w: 0.38, h: 0.12 },
+            { id: 'phone', label: 'GTA 6 Telefon', enabled: true, x: 0.73, y: 0.44, w: 0.24, h: 0.48 },
+          ]
     setRois(next)
     setShowRoiBoxes(true)
     persistRoiState(next, false)
@@ -1101,7 +1208,7 @@ export const StudioPage: React.FC = () => {
               setOcrErrorCount(0)
               setOcrHealth('idle')
               captureRef.current?.reset()
-              fetch('/api/ocr/reset', { method: 'POST' }).catch(() => {})
+              fetch('/api/ocr/reset', { method: 'POST' }).catch(() => { })
             }}
           >
             <Zap size={12} />
@@ -1154,460 +1261,475 @@ export const StudioPage: React.FC = () => {
         {/* Left: Video Stage + Subsy ROI Editor */}
         <main className="stage-col">
           <div className={`video-stage ${isCinemaMode ? 'cinema-mode' : ''}`}>
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              controls={false}
-              muted={sourceMode !== 'xbox' || isMuted}
-              onLoadedMetadata={(e) => {
-                const v = e.currentTarget
-                v.play().catch(() => {
-                  v.muted = true
-                  v.play().catch(() => {})
-                })
-              }}
-              onCanPlay={(e) => {
-                const v = e.currentTarget
-                if (v.paused) {
-                  v.play().catch(() => {})
-                }
-              }}
-              onPause={(e) => {
-                if (sourceMode === 'xbox' && xboxState === 'connected' && e.currentTarget.srcObject) {
-                  window.setTimeout(() => {
-                    if (videoRef.current && videoRef.current.paused && videoRef.current.srcObject) {
-                      videoRef.current.play().catch(() => {})
-                    }
-                  }, 200)
-                }
-              }}
-              onStalled={(e) => {
-                if (sourceMode === 'xbox' && e.currentTarget.srcObject) {
-                  e.currentTarget.play().catch(() => {})
-                }
-              }}
-            />
+            <div
+              ref={stageRef}
+              className={`video-stage ${isCinemaMode ? 'cinema-mode' : ''} ${videoFit === 'cover' ? 'fit-cover' : ''} ${showRoiBoxes ? 'editing-rois' : ''}`}
+            >
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                controls={false}
+                muted={sourceMode !== 'xbox' || isMuted}
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget
+                  v.play().catch(() => {
+                    v.muted = true
+                    v.play().catch(() => { })
+                  })
+                }}
+                onCanPlay={(e) => {
+                  const v = e.currentTarget
+                  if (v.paused) {
+                    v.play().catch(() => { })
+                  }
+                }}
+                onPause={(e) => {
+                  if (sourceMode === 'xbox' && xboxState === 'connected' && e.currentTarget.srcObject) {
+                    window.setTimeout(() => {
+                      if (videoRef.current && videoRef.current.paused && videoRef.current.srcObject) {
+                        videoRef.current.play().catch(() => { })
+                      }
+                    }, 200)
+                  }
+                }}
+                onStalled={(e) => {
+                  if (sourceMode === 'xbox' && e.currentTarget.srcObject) {
+                    e.currentTarget.play().catch(() => { })
+                  }
+                }}
+              />
 
-            {/* Blank-Video One-Tap Recovery Banner (when audio flows but video is blank) */}
-            {sourceMode === 'xbox' &&
-              xboxState === 'connected' &&
-              xboxStats &&
-              xboxStats.videoWidth === 0 && (
+              {/* Blank-Video One-Tap Recovery Banner (when audio flows but video is blank) */}
+              {sourceMode === 'xbox' &&
+                xboxState === 'connected' &&
+                xboxStats &&
+                xboxStats.videoWidth === 0 && (
+                  <button
+                    type="button"
+                    className="audio-unlock-banner"
+                    style={{ top: '50%', transform: 'translate(-50%, -50%)' }}
+                    onClick={refreshXboxVideo}
+                  >
+                    <RefreshCw size={16} />
+                    {xboxStats.consoleVideoStuck
+                      ? `Xbox 0 kbps Görüntü (Ses ${xboxStats.audioKbps}k · ${xboxStats.negotiatedCodec || 'kodek?'}) — Yenilemek İçin Dokun`
+                      : `Görüntü Bekleniyor (${xboxStats.videoKbps} kbps · ${xboxStats.negotiatedCodec || '...'}) — Yenilemek İçin Dokun`}
+                  </button>
+                )}
+
+              {/* Clear Stage Error Banner (e.g. Xbox console encoder lockup or repeated drop) */}
+              {sourceMode === 'xbox' && xboxState === 'error' && xboxDetail && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    maxWidth: '88%',
+                    background: 'rgba(15, 20, 29, 0.94)',
+                    border: '1px solid rgba(248, 113, 113, 0.55)',
+                    borderRadius: 14,
+                    padding: '14px 18px',
+                    textAlign: 'center',
+                    zIndex: 24,
+                    boxShadow: '0 10px 30px rgba(0,0,0,0.6)',
+                  }}
+                >
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fca5a5', marginBottom: 6 }}>
+                    Xbox Görüntü Bağlantısı Durduruldu
+                  </div>
+                  <div style={{ fontSize: 12.5, color: '#e2e8f0', lineHeight: 1.45, marginBottom: 12 }}>
+                    {xboxDetail}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-xbox"
+                    onClick={() => xboxClientRef.current?.forceCleanReconnect('Kullanıcı yeniden bağlanıyor')}
+                  >
+                    <RefreshCw size={14} /> Tekrar Bağlan
+                  </button>
+                </div>
+              )}
+
+              {/* Safari / iPadOS Autoplay Audio Unlock Prompt */}
+              {sourceMode === 'xbox' && hasAudioTrack && (audioBlocked || isMuted) && (
                 <button
                   type="button"
                   className="audio-unlock-banner"
-                  style={{ top: '50%', transform: 'translate(-50%, -50%)' }}
-                  onClick={refreshXboxVideo}
+                  onClick={unlockAudio}
                 >
-                  <RefreshCw size={16} />
-                  {xboxStats.consoleVideoStuck
-                    ? `Xbox 0 kbps Görüntü (Ses ${xboxStats.audioKbps}k · ${xboxStats.negotiatedCodec || 'kodek?'}) — Yenilemek İçin Dokun`
-                    : `Görüntü Bekleniyor (${xboxStats.videoKbps} kbps · ${xboxStats.negotiatedCodec || '...'}) — Yenilemek İçin Dokun`}
+                  <Volume2 size={16} />
+                  {audioBlocked ? 'Xbox Sesini Başlatmak İçin Dokun' : 'Ses Kapalı — Açmak İçin Dokun'}
                 </button>
               )}
 
-            {/* Clear Stage Error Banner (e.g. Xbox console encoder lockup or repeated drop) */}
-            {sourceMode === 'xbox' && xboxState === 'error' && xboxDetail && (
-              <div
-                style={{
-                  position: 'absolute',
-                  left: '50%',
-                  top: '50%',
-                  transform: 'translate(-50%, -50%)',
-                  maxWidth: '88%',
-                  background: 'rgba(15, 20, 29, 0.94)',
-                  border: '1px solid rgba(248, 113, 113, 0.55)',
-                  borderRadius: 14,
-                  padding: '14px 18px',
-                  textAlign: 'center',
-                  zIndex: 24,
-                  boxShadow: '0 10px 30px rgba(0,0,0,0.6)',
-                }}
-              >
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#fca5a5', marginBottom: 6 }}>
-                  Xbox Görüntü Bağlantısı Durduruldu
-                </div>
-                <div style={{ fontSize: 12.5, color: '#e2e8f0', lineHeight: 1.45, marginBottom: 12 }}>
-                  {xboxDetail}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-xbox"
-                  onClick={() => xboxClientRef.current?.forceCleanReconnect('Kullanıcı yeniden bağlanıyor')}
-                >
-                  <RefreshCw size={14} /> Tekrar Bağlan
-                </button>
-              </div>
-            )}
+              {/* One-click Lock & Hide ROI Banner while positioning boxes */}
+              {sourceMode !== 'none' &&
+                showRoiBoxes &&
+                !(sourceMode === 'xbox' && hasAudioTrack && (audioBlocked || isMuted)) && (
+                  <div className="roi-lock-banner">
+                    <span>Altyazı kutusunu hizaladıysanız gizleyebilirsiniz:</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => toggleRoiVisibility(false)}
+                    >
+                      <Lock size={13} /> Alanı Kilitle &amp; Kutuları Gizle
+                    </button>
+                  </div>
+                )}
 
-            {/* Safari / iPadOS Autoplay Audio Unlock Prompt */}
-            {sourceMode === 'xbox' && hasAudioTrack && (audioBlocked || isMuted) && (
-              <button
-                type="button"
-                className="audio-unlock-banner"
-                onClick={unlockAudio}
-              >
-                <Volume2 size={16} />
-                {audioBlocked ? 'Xbox Sesini Başlatmak İçin Dokun' : 'Ses Kapalı — Açmak İçin Dokun'}
-              </button>
-            )}
-
-            {/* One-click Lock & Hide ROI Banner while positioning boxes */}
-            {sourceMode !== 'none' &&
-              showRoiBoxes &&
-              !(sourceMode === 'xbox' && hasAudioTrack && (audioBlocked || isMuted)) && (
-                <div className="roi-lock-banner">
-                  <span>Altyazı kutusunu hizaladıysanız gizleyebilirsiniz:</span>
+              {/* Floating controls when in iPad/Desktop Fullscreen Cinema Mode */}
+              {isCinemaMode && (
+                <div className="cinema-controls">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => (audioBlocked ? unlockAudio() : setIsMuted((m) => !m))}
+                  >
+                    {isMuted || audioBlocked ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    {isMuted || audioBlocked ? 'Ses Aç' : 'Sessiz'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => toggleRoiVisibility(!showRoiBoxes)}
+                  >
+                    {showRoiBoxes ? <Lock size={14} /> : <Unlock size={14} />}
+                    {showRoiBoxes ? 'Kutuları Gizle' : 'Alanı Düzenle'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="Ekranı tamamen doldur (kenar boşluksuz) veya 16:9 sığdır"
+                    onClick={toggleVideoFit}
+                  >
+                    {videoFit === 'cover' ? '16:9 Sığdır' : 'Ekranı Doldur'}
+                  </button>
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
-                    onClick={() => toggleRoiVisibility(false)}
+                    onClick={() => setIsCinemaMode(false)}
+                    onClick={() => void exitFullscreen()}
                   >
-                    <Lock size={13} /> Alanı Kilitle &amp; Kutuları Gizle
+                    <Minimize2 size={14} /> Çık
                   </button>
                 </div>
               )}
 
-            {/* Floating controls when in iPad/Desktop Fullscreen Cinema Mode */}
-            {isCinemaMode && (
-              <div className="cinema-controls">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => (audioBlocked ? unlockAudio() : setIsMuted((m) => !m))}
-                >
-                  {isMuted || audioBlocked ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                  {isMuted || audioBlocked ? 'Ses Aç' : 'Sessiz'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => toggleRoiVisibility(!showRoiBoxes)}
-                >
-                  {showRoiBoxes ? <Lock size={14} /> : <Unlock size={14} />}
-                  {showRoiBoxes ? 'Kutuları Gizle' : 'Alanı Düzenle'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => setIsCinemaMode(false)}
-                >
-                  <Minimize2 size={14} /> Çık
-                </button>
-              </div>
-            )}
-
-            {sourceMode === 'none' && (
-              <div className="stage-empty">
-                <Gamepad2 size={44} color="#f5b942" />
-                <h2>Xbox Remote Play ile Canlı Türkçe Altyazı</h2>
-                <p>
-                  Xbox konsolunuza Remote Play ile bağlanın ya da hemen test etmek için GTA 6 Demo
-                  akışını başlatın. Ekrandaki sarı kutuyu oyunun altyazı satırının üstüne sürükleyin;
-                  çeviri anında ekranda, telefonunuzda veya TV tarayıcısında görünsün.
-                </p>
-                <div className="toolbar-group" style={{ justifyContent: 'center', marginTop: 4 }}>
-                  <button
-                    type="button"
-                    className="btn btn-xbox"
-                    onClick={() => setTab('xbox')}
-                  >
-                    <Gamepad2 size={15} />
-                    Xbox Remote Play Bağla
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={startDemoMode}
-                  >
-                    <Sparkles size={15} />
-                    GTA 6 Demo ile Hemen Test Et
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={startScreenCapture}
-                  >
-                    <Monitor size={15} />
-                    Ekran / Capture Card Yakala
-                  </button>
+              {sourceMode === 'none' && (
+                <div className="stage-empty">
+                  <Gamepad2 size={44} color="#f5b942" />
+                  <h2>Xbox Remote Play ile Canlı Türkçe Altyazı</h2>
+                  <p>
+                    Xbox konsolunuza Remote Play ile bağlanın ya da hemen test etmek için GTA 6 Demo
+                    akışını başlatın. Ekrandaki sarı kutuyu oyunun altyazı satırının üstüne sürükleyin;
+                    çeviri anında ekranda, telefonunuzda veya TV tarayıcısında görünsün.
+                  </p>
+                  <div className="toolbar-group" style={{ justifyContent: 'center', marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-xbox"
+                      onClick={() => setTab('xbox')}
+                    >
+                      <Gamepad2 size={15} />
+                      Xbox Remote Play Bağla
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={startDemoMode}
+                    >
+                      <Sparkles size={15} />
+                      GTA 6 Demo ile Hemen Test Et
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={startScreenCapture}
+                    >
+                      <Monitor size={15} />
+                      Ekran / Capture Card Yakala
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Subsy-style Draggable ROI Boxes */}
-            <RoiOverlayEditor
-              rois={rois}
-              visible={sourceMode !== 'none' && showRoiBoxes}
-              onChange={updateRois}
-            />
+              {/* Subsy-style Draggable ROI Boxes */}
+              <RoiOverlayEditor
+                rois={rois}
+                visible={sourceMode !== 'none' && showRoiBoxes}
+                onChange={updateRois}
+              />
 
-            {/* Live Turkish Overlays for Extra Boxes (anchored directly at each box's position!) */}
-            {showVideoOverlay &&
-              sourceMode !== 'none' &&
-              (() => {
-                const objRoi = rois.find((r) => r.id === 'objective' && r.enabled)
-                if (!objRoi || !currentObj) return null
-                return (
+              {/* Live Turkish Overlays for Extra Boxes (anchored directly at each box's position!) */}
+              {showVideoOverlay &&
+                sourceMode !== 'none' &&
+                (() => {
+                  const objRoi = rois.find((r) => r.id === 'objective' && r.enabled)
+                  if (!objRoi || !currentObj) return null
+                  return (
+                    <div
+                      className="video-obj-overlay"
+                      style={{
+                        left: `${Math.min(68, Math.max(1, objRoi.x * 100))}%`,
+                        top: `${Math.min(78, Math.max(1, objRoi.y * 100))}%`,
+                        maxWidth: `${Math.min(96 - objRoi.x * 100, Math.max(30, objRoi.w * 100))}%`,
+                      }}
+                    >
+                      <div className="video-box-tag cyan">GÖREV</div>
+                      <div>{currentObj.turkish}</div>
+                    </div>
+                  )
+                })()}
+
+              {showVideoOverlay &&
+                sourceMode !== 'none' &&
+                (() => {
+                  const phoneRoi = rois.find((r) => r.id === 'phone' && r.enabled)
+                  if (!phoneRoi || !currentPhone) return null
+                  return (
+                    <div
+                      className="video-phone-overlay"
+                      style={{
+                        left: `${Math.min(66, Math.max(1, phoneRoi.x * 100))}%`,
+                        top: `${Math.min(76, Math.max(1, phoneRoi.y * 100))}%`,
+                        maxWidth: `${Math.min(96 - phoneRoi.x * 100, Math.max(28, phoneRoi.w * 100))}%`,
+                      }}
+                    >
+                      <div className="video-box-tag pink">TELEFON / KUTU</div>
+                      <div>{currentPhone.turkish}</div>
+                    </div>
+                  )
+                })()}
+
+              {showVideoOverlay && currentSub && sourceMode !== 'none' && (
+                <div className="video-sub-overlay">
                   <div
-                    className="video-obj-overlay"
+                    className="video-sub-bubble"
                     style={{
-                      left: `${Math.min(68, Math.max(1, objRoi.x * 100))}%`,
-                      top: `${Math.min(78, Math.max(1, objRoi.y * 100))}%`,
-                      maxWidth: `${Math.min(96 - objRoi.x * 100, Math.max(30, objRoi.w * 100))}%`,
+                      background: `rgba(8, 10, 14, ${settings?.overlayBgOpacity ?? 0.78})`,
                     }}
                   >
-                    <div className="video-box-tag cyan">GÖREV</div>
-                    <div>{currentObj.turkish}</div>
-                  </div>
-                )
-              })()}
-
-            {showVideoOverlay &&
-              sourceMode !== 'none' &&
-              (() => {
-                const phoneRoi = rois.find((r) => r.id === 'phone' && r.enabled)
-                if (!phoneRoi || !currentPhone) return null
-                return (
-                  <div
-                    className="video-phone-overlay"
-                    style={{
-                      left: `${Math.min(66, Math.max(1, phoneRoi.x * 100))}%`,
-                      top: `${Math.min(76, Math.max(1, phoneRoi.y * 100))}%`,
-                      maxWidth: `${Math.min(96 - phoneRoi.x * 100, Math.max(28, phoneRoi.w * 100))}%`,
-                    }}
-                  >
-                    <div className="video-box-tag pink">TELEFON / KUTU</div>
-                    <div>{currentPhone.turkish}</div>
-                  </div>
-                )
-              })()}
-
-            {showVideoOverlay && currentSub && sourceMode !== 'none' && (
-              <div className="video-sub-overlay">
-                <div
-                  className="video-sub-bubble"
-                  style={{
-                    background: `rgba(8, 10, 14, ${settings?.overlayBgOpacity ?? 0.78})`,
-                  }}
-                >
-                  <div
-                    className="video-sub-tr"
-                    style={{
-                      fontSize: `${Math.max(15, Math.round((settings?.overlayFontSize ?? 34) * 0.62))}px`,
-                    }}
-                  >
-                    {currentSub.speaker && (
-                      <span
-                        style={{
-                          color: currentSub.speakerColor || '#f5b942',
-                          marginRight: 7,
-                        }}
-                      >
-                        {currentSub.speaker}:
-                      </span>
+                    <div
+                      className="video-sub-tr"
+                      style={{
+                        fontSize: `${Math.max(15, Math.round((settings?.overlayFontSize ?? 34) * 0.62))}px`,
+                      }}
+                    >
+                      {currentSub.speaker && (
+                        <span
+                          style={{
+                            color: currentSub.speakerColor || '#f5b942',
+                            marginRight: 7,
+                          }}
+                        >
+                          {currentSub.speaker}:
+                        </span>
+                      )}
+                      {currentSub.turkish}
+                    </div>
+                    {(settings?.overlayShowOriginal ?? true) && (
+                      <div className="video-sub-en">{currentSub.english}</div>
                     )}
-                    {currentSub.turkish}
                   </div>
-                  {(settings?.overlayShowOriginal ?? true) && (
-                    <div className="video-sub-en">{currentSub.english}</div>
-                  )}
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* Controls Toolbar */}
-          <div className="toolbar-card">
-            <div className="toolbar-group">
-              <button
-                type="button"
-                className={`btn btn-sm ${sourceMode === 'xbox' ? 'btn-xbox' : ''}`}
-                onClick={() => setTab('xbox')}
-              >
-                <Gamepad2 size={14} /> Xbox Remote Play
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${sourceMode === 'screen' ? 'btn-primary' : ''}`}
-                onClick={startScreenCapture}
-              >
-                <Monitor size={14} /> Ekran Yakala
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${sourceMode === 'demo' ? 'btn-primary' : ''}`}
-                onClick={startDemoMode}
-              >
-                <Sparkles size={14} /> GTA 6 Demo
-              </button>
-              {sourceMode !== 'none' && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  onClick={stopVideoSource}
-                >
-                  <Square size={13} /> Durdur
-                </button>
               )}
             </div>
 
-            <div className="toolbar-group">
-              {sourceMode === 'xbox' && (
-                <>
-                  <div className="volume-control">
+            {/* Controls Toolbar */}
+            <div className="toolbar-card">
+              <div className="toolbar-group">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${sourceMode === 'xbox' ? 'btn-xbox' : ''}`}
+                  onClick={() => setTab('xbox')}
+                >
+                  <Gamepad2 size={14} /> Xbox Remote Play
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${sourceMode === 'screen' ? 'btn-primary' : ''}`}
+                  onClick={startScreenCapture}
+                >
+                  <Monitor size={14} /> Ekran Yakala
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${sourceMode === 'demo' ? 'btn-primary' : ''}`}
+                  onClick={startDemoMode}
+                >
+                  <Sparkles size={14} /> GTA 6 Demo
+                </button>
+                {sourceMode !== 'none' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={stopVideoSource}
+                  >
+                    <Square size={13} /> Durdur
+                  </button>
+                )}
+              </div>
+
+              <div className="toolbar-group">
+                {sourceMode === 'xbox' && (
+                  <>
+                    <div className="volume-control">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ border: 'none', padding: '4px 6px', background: 'transparent' }}
+                        title={isMuted ? 'Sesi Aç' : 'Sessize Al'}
+                        onClick={() => {
+                          if (audioBlocked || isMuted) unlockAudio()
+                          else setIsMuted(true)
+                        }}
+                      >
+                        {isMuted || audioBlocked ? (
+                          <VolumeX size={15} color="#f87171" />
+                        ) : (
+                          <Volume2 size={15} color="#4ade80" />
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        aria-label="Ses Seviyesi"
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          setVolume(v)
+                          if (v > 0 && (isMuted || audioBlocked)) unlockAudio()
+                          if (v === 0) setIsMuted(true)
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${relayToIpad ? 'btn-xbox' : ''}`}
+                      title="Xbox sesini aynı Wi-Fi'deki iPad (/audio) sayfasına canlı aktar"
+                      onClick={toggleRelayToIpad}
+                    >
+                      <Radio size={14} />
+                      {relayToIpad
+                        ? `iPad Ses Yayını Açık${relayReceivers ? ` (${relayReceivers})` : ''}`
+                        : "iPad'e Ses Aktar"}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-sm"
-                      style={{ border: 'none', padding: '4px 6px', background: 'transparent' }}
-                      title={isMuted ? 'Sesi Aç' : 'Sessize Al'}
-                      onClick={() => {
-                        if (audioBlocked || isMuted) unlockAudio()
-                        else setIsMuted(true)
-                      }}
+                      title="Xbox konsoldan yeni video karesi (keyframe) iste ve görüntüyü yenile"
+                      onClick={refreshXboxVideo}
                     >
-                      {isMuted || audioBlocked ? (
-                        <VolumeX size={15} color="#f87171" />
-                      ) : (
-                        <Volume2 size={15} color="#4ade80" />
-                      )}
+                      <RefreshCw size={14} />
+                      Görüntü Yenile
                     </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      aria-label="Ses Seviyesi"
-                      value={isMuted ? 0 : volume}
-                      onChange={(e) => {
-                        const v = Number(e.target.value)
-                        setVolume(v)
-                        if (v > 0 && (isMuted || audioBlocked)) unlockAudio()
-                        if (v === 0) setIsMuted(true)
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${relayToIpad ? 'btn-xbox' : ''}`}
-                    title="Xbox sesini aynı Wi-Fi'deki iPad (/audio) sayfasına canlı aktar"
-                    onClick={toggleRelayToIpad}
-                  >
-                    <Radio size={14} />
-                    {relayToIpad
-                      ? `iPad Ses Yayını Açık${relayReceivers ? ` (${relayReceivers})` : ''}`
-                      : "iPad'e Ses Aktar"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Xbox konsoldan yeni video karesi (keyframe) iste ve görüntüyü yenile"
-                    onClick={refreshXboxVideo}
-                  >
-                    <RefreshCw size={14} />
-                    Görüntü Yenile
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Saf siyah ekranlı Sadece Ses Modu (iPad/PC ekranı karartma & kilit ekranı)"
-                    onClick={enterAudioOnlyMode}
-                  >
-                    <Headphones size={14} />
-                    Sadece Ses Modu
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${gamepadForwarding ? 'btn-xbox' : ''}`}
-                    title="iPad veya Mac'e bağlı Bluetooth Xbox kolunu konsola aktar"
-                    onClick={toggleGamepadForwarding}
-                  >
-                    <Gamepad2 size={14} />
-                    {gamepadForwarding ? 'Kol Aktarımı: Açık' : 'Kol: TV Kolu'}
-                  </button>
-                </>
-              )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="Saf siyah ekranlı Sadece Ses Modu (iPad/PC ekranı karartma & kilit ekranı)"
+                      onClick={enterAudioOnlyMode}
+                    >
+                      <Headphones size={14} />
+                      Sadece Ses Modu
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${gamepadForwarding ? 'btn-xbox' : ''}`}
+                      title="iPad veya Mac'e bağlı Bluetooth Xbox kolunu konsola aktar"
+                      onClick={toggleGamepadForwarding}
+                    >
+                      <Gamepad2 size={14} />
+                      {gamepadForwarding ? 'Kol Aktarımı: Açık' : 'Kol: TV Kolu'}
+                    </button>
+                  </>
+                )}
 
-              <button
-                type="button"
-                className={`btn btn-sm ${showRoiBoxes ? 'btn-primary' : ''}`}
-                onClick={() => toggleRoiVisibility(!showRoiBoxes)}
-              >
-                {showRoiBoxes ? <Lock size={14} /> : <Eye size={14} />}
-                {showRoiBoxes ? 'Alanı Kilitle & Gizle' : 'Alan Kilitli (Düzenle)'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowVideoOverlay((v) => !v)}
-              >
-                <Layers size={14} />
-                {showVideoOverlay ? 'Video Üstü TR: Açık' : 'Video Üstü TR: Kapalı'}
-              </button>
-              {sourceMode !== 'none' && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
-                  title="iPad & Masaüstü Tam Ekran Sinema Modu"
-                  onClick={() => setIsCinemaMode((v) => !v)}
+                  className={`btn btn-sm ${showRoiBoxes ? 'btn-primary' : ''}`}
+                  onClick={() => toggleRoiVisibility(!showRoiBoxes)}
                 >
-                  <Maximize2 size={14} /> Tam Ekran
+                  {showRoiBoxes ? <Lock size={14} /> : <Eye size={14} />}
+                  {showRoiBoxes ? 'Alanı Kilitle & Gizle' : 'Alan Kilitli (Düzenle)'}
                 </button>
-              )}
-            </div>
-          </div>
-
-          {/* ROI Zone Toggles & Presets (Subsy-style) */}
-          <div className="toolbar-card">
-            <div className="toolbar-group">
-              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>
-                Tarama Bölgeleri:
-              </span>
-              {rois.map((r) => (
-                <label
-                  key={r.id}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 12,
-                    cursor: 'pointer',
-                  }}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowVideoOverlay((v) => !v)}
                 >
-                  <input
-                    type="checkbox"
-                    checked={r.enabled}
-                    onChange={(e) =>
-                      updateRois((prev) =>
-                        prev.map((box) =>
-                          box.id === r.id ? { ...box, enabled: e.target.checked } : box
-                        )
-                      )
-                    }
-                  />
-                  {r.label}
-                </label>
-              ))}
+                  <Layers size={14} />
+                  {showVideoOverlay ? 'Video Üstü TR: Açık' : 'Video Üstü TR: Kapalı'}
+                </button>
+                {sourceMode !== 'none' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    title="iPad & Masaüstü Tam Ekran Sinema Modu"
+                    onClick={() => setIsCinemaMode((v) => !v)}
+                    title="Gerçek Tam Ekran Modu (ESC ile çıkış)"
+                    onClick={() => void (isCinemaMode ? exitFullscreen() : enterFullscreen())}
+                  >
+                    <Maximize2 size={14} /> Tam Ekran
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="toolbar-group">
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Hazır Düzen:</span>
-              <button type="button" className="btn btn-sm" onClick={() => applyRoiPreset('gta6')}>
-                GTA 6 Standart
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => applyRoiPreset('sub-only')}
-              >
-                Sadece Altyazı
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => applyRoiPreset('full')}>
-                + Telefon
-              </button>
+            {/* ROI Zone Toggles & Presets (Subsy-style) */}
+            <div className="toolbar-card">
+              <div className="toolbar-group">
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>
+                  Tarama Bölgeleri:
+                </span>
+                {rois.map((r) => (
+                  <label
+                    key={r.id}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={r.enabled}
+                      onChange={(e) =>
+                        updateRois((prev) =>
+                          prev.map((box) =>
+                            box.id === r.id ? { ...box, enabled: e.target.checked } : box
+                          )
+                        )
+                      }
+                    />
+                    {r.label}
+                  </label>
+                ))}
+              </div>
+
+              <div className="toolbar-group">
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Hazır Düzen:</span>
+                <button type="button" className="btn btn-sm" onClick={() => applyRoiPreset('gta6')}>
+                  GTA 6 Standart
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => applyRoiPreset('sub-only')}
+                >
+                  Sadece Altyazı
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => applyRoiPreset('full')}>
+                  + Telefon
+                </button>
+              </div>
             </div>
-          </div>
         </main>
 
         {/* Right: Tabbed Panel */}
@@ -1950,629 +2072,662 @@ export const StudioPage: React.FC = () => {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
                         xHome Bölge: <strong style={{ color: 'var(--text)' }}>{xboxAuth.regionHost || 'Hazır'}</strong>
-                      </div>
-                      <div className="row-between">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-xbox"
-                          onClick={loadConsoles}
-                          disabled={loadingConsoles}
-                        >
-                          <RefreshCw size={13} />
-                          {loadingConsoles ? 'Taranıyor...' : 'Xbox Konsollarını Listele'}
-                        </button>
-                        <button type="button" className="btn btn-sm btn-danger" onClick={logoutXbox}>
-                          <LogOut size={13} /> Çıkış
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {xboxAuth?.error && (
-                    <div style={{ marginTop: 8, fontSize: 12, color: '#f87171' }}>
-                      Hata: {xboxAuth.error}
-                    </div>
-                  )}
-                </div>
-
-                {/* Consoles list */}
-                <div className="card">
-                  <h3 className="card-title">
-                    <span>2. Xbox Konsollarım</span>
-                    <span className="pill">{consoles.length} konsol</span>
-                  </h3>
-                  {consoles.length === 0 ? (
-                    <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: 0 }}>
-                      Henüz konsol listelenmedi. Giriş yaptıktan sonra{' '}
-                      <strong>Xbox Konsollarını Listele</strong> butonuna tıklayın.
-                      <br />
-                      <br />
-                      <em>
-                        Xbox konsolda: Ayarlar → Cihazlar ve bağlantılar → Uzaktan özellikler →
-                        Uzaktan özellikleri etkinleştir açık olmalıdır.
-                      </em>
-                    </p>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {consoles.map((c) => (
-                        <div
-                          key={c.serverId}
-                          style={{
-                            padding: 10,
-                            borderRadius: 10,
-                            background: '#0e121a',
-                            border: '1px solid var(--border)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 10,
-                          }}
-                        >
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: 13.5 }}>{c.deviceName}</div>
-                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                              {c.consoleType} · Durum: {c.powerState}
-                            </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                            xHome Bölge:{' '}
+                            <strong style={{ color: 'var(--text)' }}>
+                              {xboxAuth.regionName ? `${xboxAuth.regionName} · ` : ''}
+                              {xboxAuth.regionHost
+                                ? xboxAuth.regionHost.replace(/^https?:\/\//, '')
+                                : 'Hazır'}
+                            </strong>
                           </div>
+                          {xboxAuth.regions && xboxAuth.regions.length > 0 && (
+                            <select
+                              className="input"
+                              aria-label="xHome Bölgesi"
+                              style={{ fontSize: 12, padding: '6px 10px' }}
+                              value={xboxAuth.preferredRegionUri || ''}
+                              onChange={(e) => void changeXboxRegion(e.target.value)}
+                            >
+                              <option value="">
+                                Otomatik (Varsayılan:{' '}
+                                {xboxAuth.regions.find((r) => r.isDefault)?.name ||
+                                  xboxAuth.regionName ||
+                                  'En yakın'}
+                                )
+                              </option>
+                              {xboxAuth.regions.map((r) => (
+                                <option key={r.baseUri} value={r.baseUri}>
+                                  {r.name}
+                                  {r.isDefault ? ' (Varsayılan)' : ''} —{' '}
+                                  {r.baseUri.replace(/^https?:\/\//, '')}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <div className="row-between">
                           <button
                             type="button"
                             className="btn btn-sm btn-xbox"
-                            onClick={() => connectToConsole(c)}
+                            onClick={loadConsoles}
+                            disabled={loadingConsoles}
                           >
-                            <Wifi size={13} /> Bağlan
+                            <RefreshCw size={13} />
+                            {loadingConsoles ? 'Taranıyor...' : 'Xbox Konsollarını Listele'}
+                          </button>
+                          <button type="button" className="btn btn-sm btn-danger" onClick={logoutXbox}>
+                            <LogOut size={13} /> Çıkış
                           </button>
                         </div>
-                      ))}
-                    </div>
+                      </div>
                   )}
-                </div>
 
-                {/* Live Connection Log */}
-                {(xboxState !== 'idle' || xboxLogs.length > 0) && (
+                      {xboxAuth?.error && (
+                        <div style={{ marginTop: 8, fontSize: 12, color: '#f87171' }}>
+                          Hata: {xboxAuth.error}
+                        </div>
+                      )}
+                    </div>
+
+                {/* Consoles list */}
                   <div className="card">
                     <h3 className="card-title">
-                      <span>Remote Play Durumu</span>
-                      <span className={`pill ${xboxState === 'connected' ? 'live' : 'amber'}`}>
-                        {xboxState}
-                      </span>
+                      <span>2. Xbox Konsollarım</span>
+                      <span className="pill">{consoles.length} konsol</span>
                     </h3>
-                    {xboxDetail && (
-                      <div style={{ fontSize: 12.5, marginBottom: 8, color: 'var(--text)' }}>
-                        {xboxDetail}
-                      </div>
-                    )}
-                    {xboxStats && (
-                      <div
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'ui-monospace, monospace',
-                          color: '#93c5fd',
-                          background: 'rgba(30, 58, 138, 0.25)',
-                          padding: '6px 8px',
-                          borderRadius: 6,
-                          marginBottom: 8,
-                        }}
-                      >
-                        Kodek: {xboxStats.negotiatedCodec || '?'} · Rota: {xboxStats.iceRoute || xboxStats.candidateType} · Video: {xboxStats.videoKbps}k ({xboxStats.videoWidth}×{xboxStats.videoHeight}, {xboxStats.framesDecoded} kare) · Ses: {xboxStats.audioKbps}k
-                      </div>
-                    )}
-                    <div
-                      style={{
-                        maxHeight: 190,
-                        overflowY: 'auto',
-                        fontSize: 11,
-                        fontFamily: 'ui-monospace, monospace',
-                        color: 'var(--text-muted)',
-                        background: '#0b0e14',
-                        padding: 8,
-                        borderRadius: 8,
-                      }}
-                    >
-                      {xboxLogs.map((line, i) => (
-                        <div key={i}>{line}</div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* TAB 3: LOCAL GROWING SQLITE DB & GTA 6 PACK MANAGER */}
-            {tab === 'packs' && (
-              <>
-                <div className="card">
-                  <h3 className="card-title">
-                    <span className="row-between" style={{ gap: 6 }}>
-                      <HardDrive size={14} color="#4ade80" />
-                      Yerel SQLite Veritabanı
-                    </span>
-                    <span className="pill live" style={{ fontSize: 11 }}>
-                      {packStats
-                        ? packStats.dbSizeBytes >= 1024 * 1024
-                          ? `${(packStats.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB`
-                          : `${Math.max(1, Math.round(packStats.dbSizeBytes / 1024))} KB`
-                        : '...'}
-                    </span>
-                  </h3>
-
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 0 }}>
-                    Tüm çeviriler çevrimdışı olarak <code>{packStats?.dbPath || 'data/subtranslate.db'}</code>{' '}
-                    dosyasında tutulur. Oynadıkça yeni çevrilen her satır otomatik kaydedilir ve bir
-                    sonraki seferde &lt;1 ms&apos;de doğrudan yerel DB&apos;den gelir.
-                  </p>
-
-                  {packStats && (
-                    <div className="stat-grid" style={{ marginBottom: 10 }}>
-                      <div className="stat-box">
-                        <div className="stat-val">
-                          {packStats.totalLines.toLocaleString('tr-TR')}
-                        </div>
-                        <div className="stat-lbl">Toplam Satır</div>
-                      </div>
-                      <div className="stat-box">
-                        <div className="stat-val" style={{ color: '#38bdf8' }}>
-                          {packStats.learnedCount.toLocaleString('tr-TR')}
-                        </div>
-                        <div className="stat-lbl">Öğrenilen</div>
-                      </div>
-                      <div className="stat-box">
-                        <div className="stat-val" style={{ color: '#4ade80' }}>
-                          {packStats.totalReuseHits.toLocaleString('tr-TR')}
-                        </div>
-                        <div className="stat-lbl">DB Tekrarı</div>
-                      </div>
-                    </div>
-                  )}
-
-                  {packStats?.packs.map((p) => (
-                    <div
-                      key={p.id}
-                      className="row-between"
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: 9,
-                        background: '#0e121a',
-                        border: '1px solid var(--border)',
-                        marginBottom: 6,
-                        fontSize: 12,
-                      }}
-                    >
-                      <span style={{ fontWeight: 600 }}>{p.name}</span>
-                      <span className="pill amber">{p.count.toLocaleString('tr-TR')} satır</span>
-                    </div>
-                  ))}
-
-                  <div className="row-between" style={{ gap: 6, marginTop: 8 }}>
-                    <a
-                      href="/api/packs/export-db"
-                      className="btn btn-sm"
-                      style={{ flex: 1, textDecoration: 'none' }}
-                    >
-                      <Download size={13} /> .db Yedeği
-                    </a>
-                    <a
-                      href="/api/packs/export"
-                      className="btn btn-sm"
-                      style={{ flex: 1, textDecoration: 'none' }}
-                    >
-                      <Download size={13} /> JSON İndir
-                    </a>
-                  </div>
-
-                  <label
-                    className="btn btn-primary"
-                    style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
-                  >
-                    <Upload size={14} />
-                    Paket İçe Aktar (.json / .json.gz / .csv / .tsv)
-                    <input
-                      type="file"
-                      accept=".json,.gz,.csv,.tsv"
-                      style={{ display: 'none' }}
-                      onChange={handlePackImport}
-                    />
-                  </label>
-                  {importStatus && (
-                    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--cyan)' }}>
-                      {importStatus}
-                    </div>
-                  )}
-                </div>
-
-                {/* Add custom line */}
-                <form className="card" onSubmit={handleAddPackEntry}>
-                  <h3 className="card-title">Yerel DB&apos;ye Satır Ekle / Düzelt</h3>
-                  <div className="field">
-                    <label>İngilizce (EN)</label>
-                    <input
-                      className="input"
-                      placeholder="Örn: We need to get out of Vice City."
-                      value={newEn}
-                      onChange={(e) => setNewEn(e.target.value)}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Türkçe (TR)</label>
-                    <input
-                      className="input"
-                      placeholder="Örn: Vice City'den çıkmamız lazım."
-                      value={newTr}
-                      onChange={(e) => setNewTr(e.target.value)}
-                    />
-                  </div>
-                  <button type="submit" className="btn btn-sm btn-primary">
-                    <Plus size={14} /> Yerel DB&apos;ye Kaydet
-                  </button>
-                </form>
-
-                {/* Search loaded entries */}
-                <div className="card">
-                  <div className="row-between" style={{ marginBottom: 8, gap: 6 }}>
-                    <div style={{ position: 'relative', flex: 1 }}>
-                      <Search
-                        size={14}
-                        style={{
-                          position: 'absolute',
-                          left: 10,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          color: 'var(--text-dim)',
-                        }}
-                      />
-                      <input
-                        className="input"
-                        style={{ paddingLeft: 32 }}
-                        placeholder="Yerel DB'de ara (EN veya TR)..."
-                        value={packQuery}
-                        onChange={(e) => setPackQuery(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <div className="row-between" style={{ gap: 6, marginBottom: 8 }}>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${packSort === 'recent' ? 'btn-primary' : ''}`}
-                      style={{ flex: 1 }}
-                      onClick={() => setPackSort('recent')}
-                    >
-                      En Yeni Kayıtlar
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${packSort === 'hits' ? 'btn-primary' : ''}`}
-                      style={{ flex: 1 }}
-                      onClick={() => setPackSort('hits')}
-                    >
-                      En Çok Kullanılanlar
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
-                    {packEntries.map((entry, idx) => (
-                      <div
-                        key={`${entry.en}-${idx}`}
-                        style={{
-                          padding: '7px 9px',
-                          background: '#0e121a',
-                          borderRadius: 8,
-                          border: '1px solid var(--border)',
-                          fontSize: 12,
-                        }}
-                      >
-                        <div className="row-between">
-                          <strong style={{ color: '#fff' }}>{entry.tr}</strong>
-                          <div className="row-between" style={{ gap: 5 }}>
-                            {typeof entry.hitCount === 'number' && entry.hitCount > 0 && (
-                              <span className="source-badge pack">×{entry.hitCount}</span>
-                            )}
+                    {consoles.length === 0 ? (
+                      <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: 0 }}>
+                        Henüz konsol listelenmedi. Giriş yaptıktan sonra{' '}
+                        <strong>Xbox Konsollarını Listele</strong> butonuna tıklayın.
+                        <br />
+                        <br />
+                        <em>
+                          Xbox konsolda: Ayarlar → Cihazlar ve bağlantılar → Uzaktan özellikler →
+                          Uzaktan özellikleri etkinleştir açık olmalıdır.
+                        </em>
+                      </p>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {consoles.map((c) => (
+                          <div
+                            key={c.serverId}
+                            style={{
+                              padding: 10,
+                              borderRadius: 10,
+                              background: '#0e121a',
+                              border: '1px solid var(--border)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                            }}
+                          >
+                            <div>
+                              <div style={{ fontWeight: 700, fontSize: 13.5 }}>{c.deviceName}</div>
+                              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {c.consoleType} · Durum: {c.powerState}
+                              </div>
+                            </div>
                             <button
                               type="button"
-                              className="btn btn-sm"
-                              style={{ padding: '2px 5px' }}
-                              title="Yerel DB'den sil"
-                              onClick={async () => {
-                                await fetch('/api/packs/entry', {
-                                  method: 'DELETE',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ en: entry.en }),
-                                })
-                                searchPacks(packQuery, packSort)
-                                fetchInitial()
-                              }}
+                              className="btn btn-sm btn-xbox"
+                              onClick={() => connectToConsole(c)}
                             >
-                              <Trash2 size={11} />
+                              <Wifi size={13} /> Bağlan
                             </button>
                           </div>
-                        </div>
-                        <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>{entry.en}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {/* TAB 4: SETTINGS */}
-            {tab === 'settings' && settings && (
-              <>
-                <div className="card">
-                  <h3 className="card-title">
-                    <span>Pakette Olmayan Satırlar İçin Çeviri Motoru</span>
-                    <Sliders size={14} />
-                  </h3>
-
-                  <div className="field">
-                    <label>Yedek Çeviri Motoru (Yerel DB&apos;de yoksa devreye girer)</label>
-                    <select
-                      className="select"
-                      value={settings.engine}
-                      onChange={(e) =>
-                        patchSettings({ engine: e.target.value as AppSettings['engine'] })
-                      }
-                    >
-                      <option value="free">
-                        Akıllı Ücretsiz (API Anahtarsız + GTA 6 Argo/İsim Korumalı)
-                      </option>
-                      <option value="gemini">
-                        Google Gemini 2.5 Flash (EN İYİ KALİTE · ~300ms · Ücretsiz API Key)
-                      </option>
-                      <option value="groq">
-                        Groq AI (Qwen 3.8 + GPT-OSS Otomatik 3’lü Yedekli · ~240ms · Ücretsiz Key)
-                      </option>
-                      <option value="deepl">DeepL API (Yüksek Doğruluk)</option>
-                      <option value="ollama">Ollama Yerel AI (%100 Çevrimdışı)</option>
-                    </select>
-                  </div>
-
-                  {settings.engine === 'gemini' && (
-                    <>
-                      <div className="field">
-                        <label>Gemini API Anahtarı (aistudio.google.com&apos;dan ücretsiz)</label>
-                        <input
-                          type="password"
-                          className="input"
-                          placeholder="AIza..."
-                          value={settings.geminiApiKey}
-                          onChange={(e) => patchSettings({ geminiApiKey: e.target.value })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label>Gemini Modeli (Düşünme kapalı · ultra hızlı mod)</label>
-                        <input
-                          className="input"
-                          value={settings.geminiModel}
-                          onChange={(e) => patchSettings({ geminiModel: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  {settings.engine === 'groq' && (
-                    <>
-                      <div className="field">
-                        <label>Groq API Anahtarı (console.groq.com&apos;dan ücretsiz)</label>
-                        <input
-                          type="password"
-                          className="input"
-                          placeholder="gsk_..."
-                          value={settings.groqApiKey}
-                          onChange={(e) => patchSettings({ groqApiKey: e.target.value })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label>Groq Modeli (Hız limitinde diğer 2 modele otomatik geçer)</label>
-                        <select
-                          className="select"
-                          value={
-                            ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].includes(
-                              settings.groqModel
-                            )
-                              ? settings.groqModel
-                              : 'qwen/qwen3.8-27b'
-                          }
-                          onChange={(e) => patchSettings({ groqModel: e.target.value })}
-                        >
-                          <option value="qwen/qwen3.8-27b">
-                            Qwen 3.8 27B (Önerilen · En Hızlı &amp; Doğal Türkçe · ~250ms)
-                          </option>
-                          <option value="openai/gpt-oss-120b">
-                            GPT-OSS 120B (En Yüksek Zeka · ~500ms)
-                          </option>
-                          <option value="openai/gpt-oss-20b">
-                            GPT-OSS 20B (Ultra Hızlı Yedek · ~200ms)
-                          </option>
-                        </select>
-                      </div>
-                    </>
-                  )}
-
-                  {settings.engine === 'deepl' && (
-                    <div className="field">
-                      <label>DeepL API Anahtarı</label>
-                      <input
-                        type="password"
-                        className="input"
-                        value={settings.deeplApiKey}
-                        onChange={(e) => patchSettings({ deeplApiKey: e.target.value })}
-                      />
-                    </div>
-                  )}
-
-                  {settings.engine === 'ollama' && (
-                    <>
-                      <div className="field">
-                        <label>Ollama URL</label>
-                        <input
-                          className="input"
-                          value={settings.ollamaUrl}
-                          onChange={(e) => patchSettings({ ollamaUrl: e.target.value })}
-                        />
-                      </div>
-                      <div className="field">
-                        <label>Ollama Modeli</label>
-                        <input
-                          className="input"
-                          value={settings.ollamaModel}
-                          onChange={(e) => patchSettings({ ollamaModel: e.target.value })}
-                        />
-                      </div>
-                    </>
-                  )}
-
-                  <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={engineTestBusy}
-                      onClick={testTranslationEngine}
-                    >
-                      <Zap size={13} />
-                      {engineTestBusy ? 'Motor test ediliyor...' : 'Seçili Motoru Canlı Test Et'}
-                    </button>
-                    {engineTestResult && (
-                      <div
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: 9,
-                          fontSize: 12,
-                          background: engineTestResult.ok
-                            ? 'rgba(34, 197, 94, 0.14)'
-                            : 'rgba(239, 68, 68, 0.14)',
-                          border: `1px solid ${
-                            engineTestResult.ok
-                              ? 'rgba(34, 197, 94, 0.35)'
-                              : 'rgba(239, 68, 68, 0.35)'
-                          }`,
-                          color: engineTestResult.ok ? '#86efac' : '#fca5a5',
-                        }}
-                      >
-                        {engineTestResult.ok ? (
-                          <>
-                            <strong>
-                              ✅ {engineTestResult.engine?.toUpperCase()} ({engineTestResult.model}) aktif · {engineTestResult.ms} ms
-                            </strong>
-                            {engineTestResult.sampleTr && (
-                              <div style={{ marginTop: 3, color: '#e5e7eb' }}>
-                                Test çevirisi: “{engineTestResult.sampleTr}”
-                              </div>
-                            )}
-                          </>
-                        ) : (
-                          <strong>❌ Bağlantı hatası: {engineTestResult.error}</strong>
-                        )}
+                        ))}
                       </div>
                     )}
                   </div>
 
-                  <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer', marginTop: 10 }}>
-                    <span>Çevrilen yeni satırları GTA 6 paketine otomatik kaydet</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.autoSaveToPack}
-                      onChange={(e) => patchSettings({ autoSaveToPack: e.target.checked })}
-                    />
-                  </label>
-                </div>
-
-                <div className="card">
-                  <h3 className="card-title">Xbox Yayın &amp; Ses Kararlılığı</h3>
-
-                  <div className="field">
-                    <label>Yayın Kalitesi &amp; Bant Genişliği (720p = En Stabil Görüntü, Ses &amp; Altyazı)</label>
-                    <select
-                      className="select"
-                      value={settings.videoBitrateKbps ?? 4000}
-                      onChange={(e) => patchSettings({ videoBitrateKbps: Number(e.target.value) })}
-                    >
-                      <option value={4000}>720p · 4 Mbps (Ultra Stabil · Altyazı &amp; Ses Öncelikli · Önerilen)</option>
-                      <option value={6000}>720p · 6 Mbps (Dengeli)</option>
-                      <option value={8000}>1080p · 8 Mbps (Yüksek Kalite)</option>
-                      <option value={0}>1080p · Sınırsız (Xbox Otomatik · Güçlü Wi-Fi Gerekir)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="card">
-                  <h3 className="card-title">Apple Vision OCR &amp; Eşleşme</h3>
-
-                  <div className="field">
-                    <label>OCR Hassasiyeti</label>
-                    <select
-                      className="select"
-                      value={settings.ocrMode}
-                      onChange={(e) =>
-                        patchSettings({ ocrMode: e.target.value as 'fast' | 'accurate' })
-                      }
-                    >
-                      <option value="accurate">Yüksek Doğruluk (Önerilen · ~18 ms)</option>
-                      <option value="fast">Ultra Hızlı (~8 ms)</option>
-                    </select>
-                  </div>
-
-                  <div className="field">
-                    <label>Tarama Aralığı: {settings.ocrIntervalMs} ms</label>
-                    <input
-                      type="range"
-                      min={150}
-                      max={800}
-                      step={50}
-                      value={settings.ocrIntervalMs}
-                      onChange={(e) => patchSettings({ ocrIntervalMs: Number(e.target.value) })}
-                    />
-                  </div>
-
-                  <div className="field">
-                    <label>
-                      Bulanık Paket Eşleşme Eşiği: %{Math.round(settings.fuzzyThreshold * 100)}
-                    </label>
-                    <input
-                      type="range"
-                      min={0.75}
-                      max={0.99}
-                      step={0.01}
-                      value={settings.fuzzyThreshold}
-                      onChange={(e) => patchSettings({ fuzzyThreshold: Number(e.target.value) })}
-                    />
-                  </div>
-                </div>
-
-                <div className="card">
-                  <h3 className="card-title">TV / Video Katmanı Görünümü</h3>
-
-                  <div className="field">
-                    <label>Altyazı Yazı Boyutu: {settings.overlayFontSize} px</label>
-                    <input
-                      type="range"
-                      min={20}
-                      max={56}
-                      value={settings.overlayFontSize}
-                      onChange={(e) => patchSettings({ overlayFontSize: Number(e.target.value) })}
-                    />
-                  </div>
-
-                  <div className="field">
-                    <label>Arka Plan Opaklığı: %{Math.round(settings.overlayBgOpacity * 100)}</label>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={0.95}
-                      step={0.05}
-                      value={settings.overlayBgOpacity}
-                      onChange={(e) => patchSettings({ overlayBgOpacity: Number(e.target.value) })}
-                    />
-                  </div>
-
-                  <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
-                    <span>Altta orijinal İngilizce metni de göster</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.overlayShowOriginal}
-                      onChange={(e) => patchSettings({ overlayShowOriginal: e.target.checked })}
-                    />
-                  </label>
-                </div>
-              </>
+                  {/* Live Connection Log */}
+                  {(xboxState !== 'idle' || xboxLogs.length > 0) && (
+                    <div className="card">
+                      <h3 className="card-title">
+                        <span>Remote Play Durumu</span>
+                        <span className={`pill ${xboxState === 'connected' ? 'live' : 'amber'}`}>
+                          {xboxState}
+                        </span>
+                      </h3>
+                      {xboxDetail && (
+                        <div style={{ fontSize: 12.5, marginBottom: 8, color: 'var(--text)' }}>
+                          {xboxDetail}
+                        </div>
+                      )}
+                      {xboxStats && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'ui-monospace, monospace',
+                            color: '#93c5fd',
+                            background: 'rgba(30, 58, 138, 0.25)',
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            marginBottom: 8,
+                          }}
+                        >
+                          Kodek: {xboxStats.negotiatedCodec || '?'} · Rota: {xboxStats.iceRoute || xboxStats.candidateType} · Video: {xboxStats.videoKbps}k ({xboxStats.videoWidth}×{xboxStats.videoHeight}, {xboxStats.framesDecoded} kare) · Ses: {xboxStats.audioKbps}k
+                        </div>
+                      )}
+                      <div
+                        style={{
+                          maxHeight: 190,
+                          overflowY: 'auto',
+                          fontSize: 11,
+                          fontFamily: 'ui-monospace, monospace',
+                          color: 'var(--text-muted)',
+                          background: '#0b0e14',
+                          padding: 8,
+                          borderRadius: 8,
+                        }}
+                      >
+                        {xboxLogs.map((line, i) => (
+                          <div key={i}>{line}</div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
             )}
-          </div>
+
+                {/* TAB 3: LOCAL GROWING SQLITE DB & GTA 6 PACK MANAGER */}
+                {tab === 'packs' && (
+                  <>
+                    <div className="card">
+                      <h3 className="card-title">
+                        <span className="row-between" style={{ gap: 6 }}>
+                          <HardDrive size={14} color="#4ade80" />
+                          Yerel SQLite Veritabanı
+                        </span>
+                        <span className="pill live" style={{ fontSize: 11 }}>
+                          {packStats
+                            ? packStats.dbSizeBytes >= 1024 * 1024
+                              ? `${(packStats.dbSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                              : `${Math.max(1, Math.round(packStats.dbSizeBytes / 1024))} KB`
+                            : '...'}
+                        </span>
+                      </h3>
+
+                      <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 0 }}>
+                        Tüm çeviriler çevrimdışı olarak <code>{packStats?.dbPath || 'data/subtranslate.db'}</code>{' '}
+                        dosyasında tutulur. Oynadıkça yeni çevrilen her satır otomatik kaydedilir ve bir
+                        sonraki seferde &lt;1 ms&apos;de doğrudan yerel DB&apos;den gelir.
+                      </p>
+
+                      {packStats && (
+                        <div className="stat-grid" style={{ marginBottom: 10 }}>
+                          <div className="stat-box">
+                            <div className="stat-val">
+                              {packStats.totalLines.toLocaleString('tr-TR')}
+                            </div>
+                            <div className="stat-lbl">Toplam Satır</div>
+                          </div>
+                          <div className="stat-box">
+                            <div className="stat-val" style={{ color: '#38bdf8' }}>
+                              {packStats.learnedCount.toLocaleString('tr-TR')}
+                            </div>
+                            <div className="stat-lbl">Öğrenilen</div>
+                          </div>
+                          <div className="stat-box">
+                            <div className="stat-val" style={{ color: '#4ade80' }}>
+                              {packStats.totalReuseHits.toLocaleString('tr-TR')}
+                            </div>
+                            <div className="stat-lbl">DB Tekrarı</div>
+                          </div>
+                        </div>
+                      )}
+
+                      {packStats?.packs.map((p) => (
+                        <div
+                          key={p.id}
+                          className="row-between"
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 9,
+                            background: '#0e121a',
+                            border: '1px solid var(--border)',
+                            marginBottom: 6,
+                            fontSize: 12,
+                          }}
+                        >
+                          <span style={{ fontWeight: 600 }}>{p.name}</span>
+                          <span className="pill amber">{p.count.toLocaleString('tr-TR')} satır</span>
+                        </div>
+                      ))}
+
+                      <div className="row-between" style={{ gap: 6, marginTop: 8 }}>
+                        <a
+                          href="/api/packs/export-db"
+                          className="btn btn-sm"
+                          style={{ flex: 1, textDecoration: 'none' }}
+                        >
+                          <Download size={13} /> .db Yedeği
+                        </a>
+                        <a
+                          href="/api/packs/export"
+                          className="btn btn-sm"
+                          style={{ flex: 1, textDecoration: 'none' }}
+                        >
+                          <Download size={13} /> JSON İndir
+                        </a>
+                      </div>
+
+                      <label
+                        className="btn btn-primary"
+                        style={{ width: '100%', marginTop: 8, justifyContent: 'center' }}
+                      >
+                        <Upload size={14} />
+                        Paket İçe Aktar (.json / .json.gz / .csv / .tsv)
+                        <input
+                          type="file"
+                          accept=".json,.gz,.csv,.tsv"
+                          style={{ display: 'none' }}
+                          onChange={handlePackImport}
+                        />
+                      </label>
+                      {importStatus && (
+                        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--cyan)' }}>
+                          {importStatus}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Add custom line */}
+                    <form className="card" onSubmit={handleAddPackEntry}>
+                      <h3 className="card-title">Yerel DB&apos;ye Satır Ekle / Düzelt</h3>
+                      <div className="field">
+                        <label>İngilizce (EN)</label>
+                        <input
+                          className="input"
+                          placeholder="Örn: We need to get out of Vice City."
+                          value={newEn}
+                          onChange={(e) => setNewEn(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Türkçe (TR)</label>
+                        <input
+                          className="input"
+                          placeholder="Örn: Vice City'den çıkmamız lazım."
+                          value={newTr}
+                          onChange={(e) => setNewTr(e.target.value)}
+                        />
+                      </div>
+                      <button type="submit" className="btn btn-sm btn-primary">
+                        <Plus size={14} /> Yerel DB&apos;ye Kaydet
+                      </button>
+                    </form>
+
+                    {/* Search loaded entries */}
+                    <div className="card">
+                      <div className="row-between" style={{ marginBottom: 8, gap: 6 }}>
+                        <div style={{ position: 'relative', flex: 1 }}>
+                          <Search
+                            size={14}
+                            style={{
+                              position: 'absolute',
+                              left: 10,
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              color: 'var(--text-dim)',
+                            }}
+                          />
+                          <input
+                            className="input"
+                            style={{ paddingLeft: 32 }}
+                            placeholder="Yerel DB'de ara (EN veya TR)..."
+                            value={packQuery}
+                            onChange={(e) => setPackQuery(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                      <div className="row-between" style={{ gap: 6, marginBottom: 8 }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${packSort === 'recent' ? 'btn-primary' : ''}`}
+                          style={{ flex: 1 }}
+                          onClick={() => setPackSort('recent')}
+                        >
+                          En Yeni Kayıtlar
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${packSort === 'hits' ? 'btn-primary' : ''}`}
+                          style={{ flex: 1 }}
+                          onClick={() => setPackSort('hits')}
+                        >
+                          En Çok Kullanılanlar
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 280, overflowY: 'auto' }}>
+                        {packEntries.map((entry, idx) => (
+                          <div
+                            key={`${entry.en}-${idx}`}
+                            style={{
+                              padding: '7px 9px',
+                              background: '#0e121a',
+                              borderRadius: 8,
+                              border: '1px solid var(--border)',
+                              fontSize: 12,
+                            }}
+                          >
+                            <div className="row-between">
+                              <strong style={{ color: '#fff' }}>{entry.tr}</strong>
+                              <div className="row-between" style={{ gap: 5 }}>
+                                {typeof entry.hitCount === 'number' && entry.hitCount > 0 && (
+                                  <span className="source-badge pack">×{entry.hitCount}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ padding: '2px 5px' }}
+                                  title="Yerel DB'den sil"
+                                  onClick={async () => {
+                                    await fetch('/api/packs/entry', {
+                                      method: 'DELETE',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ en: entry.en }),
+                                    })
+                                    searchPacks(packQuery, packSort)
+                                    fetchInitial()
+                                  }}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </div>
+                            </div>
+                            <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>{entry.en}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* TAB 4: SETTINGS */}
+                {tab === 'settings' && settings && (
+                  <>
+                    <div className="card">
+                      <h3 className="card-title">
+                        <span>Pakette Olmayan Satırlar İçin Çeviri Motoru</span>
+                        <Sliders size={14} />
+                      </h3>
+
+                      <div className="field">
+                        <label>Yedek Çeviri Motoru (Yerel DB&apos;de yoksa devreye girer)</label>
+                        <select
+                          className="select"
+                          value={settings.engine}
+                          onChange={(e) =>
+                            patchSettings({ engine: e.target.value as AppSettings['engine'] })
+                          }
+                        >
+                          <option value="free">
+                            Akıllı Ücretsiz (API Anahtarsız + GTA 6 Argo/İsim Korumalı)
+                          </option>
+                          <option value="gemini">
+                            Google Gemini 2.5 Flash (EN İYİ KALİTE · ~300ms · Ücretsiz API Key)
+                          </option>
+                          <option value="groq">
+                            Groq AI (Qwen 3.8 + GPT-OSS Otomatik 3’lü Yedekli · ~240ms · Ücretsiz Key)
+                          </option>
+                          <option value="deepl">DeepL API (Yüksek Doğruluk)</option>
+                          <option value="ollama">Ollama Yerel AI (%100 Çevrimdışı)</option>
+                        </select>
+                      </div>
+
+                      {settings.engine === 'gemini' && (
+                        <>
+                          <div className="field">
+                            <label>Gemini API Anahtarı (aistudio.google.com&apos;dan ücretsiz)</label>
+                            <input
+                              type="password"
+                              className="input"
+                              placeholder="AIza..."
+                              value={settings.geminiApiKey}
+                              onChange={(e) => patchSettings({ geminiApiKey: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Gemini Modeli (Düşünme kapalı · ultra hızlı mod)</label>
+                            <input
+                              className="input"
+                              value={settings.geminiModel}
+                              onChange={(e) => patchSettings({ geminiModel: e.target.value })}
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {settings.engine === 'groq' && (
+                        <>
+                          <div className="field">
+                            <label>Groq API Anahtarı (console.groq.com&apos;dan ücretsiz)</label>
+                            <input
+                              type="password"
+                              className="input"
+                              placeholder="gsk_..."
+                              value={settings.groqApiKey}
+                              onChange={(e) => patchSettings({ groqApiKey: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Groq Modeli (Hız limitinde diğer 2 modele otomatik geçer)</label>
+                            <select
+                              className="select"
+                              value={
+                                ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].includes(
+                                  settings.groqModel
+                                )
+                                  ? settings.groqModel
+                                  : 'qwen/qwen3.8-27b'
+                              }
+                              onChange={(e) => patchSettings({ groqModel: e.target.value })}
+                            >
+                              <option value="qwen/qwen3.8-27b">
+                                Qwen 3.8 27B (Önerilen · En Hızlı &amp; Doğal Türkçe · ~250ms)
+                              </option>
+                              <option value="openai/gpt-oss-120b">
+                                GPT-OSS 120B (En Yüksek Zeka · ~500ms)
+                              </option>
+                              <option value="openai/gpt-oss-20b">
+                                GPT-OSS 20B (Ultra Hızlı Yedek · ~200ms)
+                              </option>
+                            </select>
+                          </div>
+                        </>
+                      )}
+
+                      {settings.engine === 'deepl' && (
+                        <div className="field">
+                          <label>DeepL API Anahtarı</label>
+                          <input
+                            type="password"
+                            className="input"
+                            value={settings.deeplApiKey}
+                            onChange={(e) => patchSettings({ deeplApiKey: e.target.value })}
+                          />
+                        </div>
+                      )}
+
+                      {settings.engine === 'ollama' && (
+                        <>
+                          <div className="field">
+                            <label>Ollama URL</label>
+                            <input
+                              className="input"
+                              value={settings.ollamaUrl}
+                              onChange={(e) => patchSettings({ ollamaUrl: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Ollama Modeli</label>
+                            <input
+                              className="input"
+                              value={settings.ollamaModel}
+                              onChange={(e) => patchSettings({ ollamaModel: e.target.value })}
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={engineTestBusy}
+                          onClick={testTranslationEngine}
+                        >
+                          <Zap size={13} />
+                          {engineTestBusy ? 'Motor test ediliyor...' : 'Seçili Motoru Canlı Test Et'}
+                        </button>
+                        {engineTestResult && (
+                          <div
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 9,
+                              fontSize: 12,
+                              background: engineTestResult.ok
+                                ? 'rgba(34, 197, 94, 0.14)'
+                                : 'rgba(239, 68, 68, 0.14)',
+                              border: `1px solid ${engineTestResult.ok
+                                  ? 'rgba(34, 197, 94, 0.35)'
+                                  : 'rgba(239, 68, 68, 0.35)'
+                                }`,
+                              color: engineTestResult.ok ? '#86efac' : '#fca5a5',
+                            }}
+                          >
+                            {engineTestResult.ok ? (
+                              <>
+                                <strong>
+                                  ✅ {engineTestResult.engine?.toUpperCase()} ({engineTestResult.model}) aktif · {engineTestResult.ms} ms
+                                </strong>
+                                {engineTestResult.sampleTr && (
+                                  <div style={{ marginTop: 3, color: '#e5e7eb' }}>
+                                    Test çevirisi: “{engineTestResult.sampleTr}”
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <strong>❌ Bağlantı hatası: {engineTestResult.error}</strong>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer', marginTop: 10 }}>
+                        <span>Çevrilen yeni satırları GTA 6 paketine otomatik kaydet</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.autoSaveToPack}
+                          onChange={(e) => patchSettings({ autoSaveToPack: e.target.checked })}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="card">
+                      <h3 className="card-title">Xbox Yayın &amp; Ses Kararlılığı</h3>
+
+                      <div className="field">
+                        <label>Yayın Kalitesi &amp; Bant Genişliği (720p = En Stabil Görüntü, Ses &amp; Altyazı)</label>
+                        <select
+                          className="select"
+                          value={settings.videoBitrateKbps ?? 4000}
+                          onChange={(e) => patchSettings({ videoBitrateKbps: Number(e.target.value) })}
+                        >
+                          <option value={4000}>720p · 4 Mbps (Ultra Stabil · Altyazı &amp; Ses Öncelikli · Önerilen)</option>
+                          <option value={6000}>720p · 6 Mbps (Dengeli)</option>
+                          <option value={8000}>1080p · 8 Mbps (Yüksek Kalite)</option>
+                          <option value={0}>1080p · Sınırsız (Xbox Otomatik · Güçlü Wi-Fi Gerekir)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="card">
+                      <h3 className="card-title">Apple Vision OCR &amp; Eşleşme</h3>
+
+                      <div className="field">
+                        <label>OCR Hassasiyeti</label>
+                        <select
+                          className="select"
+                          value={settings.ocrMode}
+                          onChange={(e) =>
+                            patchSettings({ ocrMode: e.target.value as 'fast' | 'accurate' })
+                          }
+                        >
+                          <option value="accurate">Yüksek Doğruluk (Önerilen · ~18 ms)</option>
+                          <option value="fast">Ultra Hızlı (~8 ms)</option>
+                        </select>
+                      </div>
+
+                      <div className="field">
+                        <label>Tarama Aralığı: {settings.ocrIntervalMs} ms</label>
+                        <input
+                          type="range"
+                          min={150}
+                          max={800}
+                          step={50}
+                          value={settings.ocrIntervalMs}
+                          onChange={(e) => patchSettings({ ocrIntervalMs: Number(e.target.value) })}
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label>
+                          Bulanık Paket Eşleşme Eşiği: %{Math.round(settings.fuzzyThreshold * 100)}
+                        </label>
+                        <input
+                          type="range"
+                          min={0.75}
+                          max={0.99}
+                          step={0.01}
+                          value={settings.fuzzyThreshold}
+                          onChange={(e) => patchSettings({ fuzzyThreshold: Number(e.target.value) })}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="card">
+                      <h3 className="card-title">TV / Video Katmanı Görünümü</h3>
+
+                      <div className="field">
+                        <label>Altyazı Yazı Boyutu: {settings.overlayFontSize} px</label>
+                        <input
+                          type="range"
+                          min={20}
+                          max={56}
+                          value={settings.overlayFontSize}
+                          onChange={(e) => patchSettings({ overlayFontSize: Number(e.target.value) })}
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label>Arka Plan Opaklığı: %{Math.round(settings.overlayBgOpacity * 100)}</label>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={0.95}
+                          step={0.05}
+                          value={settings.overlayBgOpacity}
+                          onChange={(e) => patchSettings({ overlayBgOpacity: Number(e.target.value) })}
+                        />
+                      </div>
+
+                      <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer' }}>
+                        <span>Altta orijinal İngilizce metni de göster</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.overlayShowOriginal}
+                          onChange={(e) => patchSettings({ overlayShowOriginal: e.target.checked })}
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
         </aside>
       </div>
 

@@ -10,8 +10,17 @@ actor NativeXboxAuth {
     private var refreshToken = ""
     private var accessExpiresAt: Date = .distantPast
 
+    private struct RegionOption {
+        let name: String
+        let baseUri: String
+        let isDefault: Bool
+    }
+
     private var xHomeToken = ""
     private var xHomeBaseUri = ""
+    private var xHomeRegionName = ""
+    private var availableRegions: [RegionOption] = []
+    private var preferredRegionUri = ""
     private var xHomeFetchedAt: Date = .distantPast
 
     private var pendingAuth: [String: Any]? = nil
@@ -61,18 +70,48 @@ actor NativeXboxAuth {
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             self.accessToken = json["access_token"] as? String ?? ""
             self.refreshToken = json["refresh_token"] as? String ?? ""
+            self.preferredRegionUri = (json["preferred_region_uri"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let exp = json["expires_at"] as? Double {
                 self.accessExpiresAt = Date(timeIntervalSince1970: exp)
             }
         }
     }
 
+    func hydrateIfNeeded() async {
+        guard !refreshToken.isEmpty, xHomeToken.isEmpty || xHomeBaseUri.isEmpty else { return }
+        try? await refreshStreamingTokens()
+    }
+
+    private func pickRegion(from regions: [RegionOption], preferred: String) -> (name: String, baseUri: String) {
+        let pref = preferred.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
+        if !pref.isEmpty, let matched = regions.first(where: { $0.baseUri.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == pref }) {
+            return (matched.name, matched.baseUri)
+        }
+        if let def = regions.first(where: { $0.isDefault }) {
+            return (def.name, def.baseUri)
+        }
+        if let eu = regions.first(where: {
+            let s = "\($0.name) \($0.baseUri)".lowercased()
+            return s.contains("westeurope") || s.contains("northeurope") || s.contains("uksouth")
+                || s.contains("weu.") || s.contains("neu.") || s.contains("uks.")
+        }) {
+            return (eu.name, eu.baseUri)
+        }
+        if let first = regions.first {
+            return (first.name, first.baseUri)
+        }
+        return ("", "https://xhome.gssv-play-prod.xboxlive.com")
+    }
+
     private func saveTokens() {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "access_token": accessToken,
             "refresh_token": refreshToken,
             "expires_at": accessExpiresAt.timeIntervalSince1970,
         ]
+        if !preferredRegionUri.isEmpty {
+            payload["preferred_region_uri"] = preferredRegionUri
+        }
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
             try? data.write(to: tokenFileURL, options: .atomic)
         }
@@ -84,10 +123,40 @@ actor NativeXboxAuth {
             "hasXHomeToken": !xHomeToken.isEmpty && !xHomeBaseUri.isEmpty,
             "method": "msal",
         ]
+        if !xHomeRegionName.isEmpty { res["regionName"] = xHomeRegionName }
         if !xHomeBaseUri.isEmpty { res["regionHost"] = xHomeBaseUri }
+        if !preferredRegionUri.isEmpty { res["preferredRegionUri"] = preferredRegionUri }
+        if !availableRegions.isEmpty {
+            res["regions"] = availableRegions.map { [
+                "name": $0.name,
+                "baseUri": $0.baseUri,
+                "isDefault": $0.isDefault,
+            ] }
+        }
         if let lastError { res["error"] = lastError }
         if let pendingAuth { res["pendingAuth"] = pendingAuth }
         return res
+    }
+
+    func setRegion(baseUri: String) async throws -> [String: Any] {
+        let trimmed = baseUri.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
+        if !trimmed.isEmpty && !availableRegions.isEmpty {
+            guard let valid = availableRegions.first(where: { $0.baseUri.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == trimmed }) else {
+                throw NSError(domain: "XboxAuth", code: 400, userInfo: [NSLocalizedDescriptionKey: "Geçersiz xHome bölgesi"])
+            }
+            self.preferredRegionUri = valid.baseUri
+        } else {
+            self.preferredRegionUri = trimmed
+        }
+        saveTokens()
+        if !availableRegions.isEmpty {
+            let picked = pickRegion(from: availableRegions, preferred: preferredRegionUri)
+            self.xHomeBaseUri = picked.baseUri
+            self.xHomeRegionName = picked.name
+        } else if !refreshToken.isEmpty {
+            try await refreshStreamingTokens()
+        }
+        return getStatus()
     }
 
     func startDeviceCodeLogin() async throws -> [String: Any] {
@@ -161,6 +230,9 @@ actor NativeXboxAuth {
         refreshToken = ""
         xHomeToken = ""
         xHomeBaseUri = ""
+        xHomeRegionName = ""
+        availableRegions = []
+        preferredRegionUri = ""
         pendingAuth = nil
         lastError = nil
         try? FileManager.default.removeItem(at: tokenFileURL)
@@ -252,19 +324,27 @@ actor NativeXboxAuth {
             throw NSError(domain: "XboxAuth", code: 401, userInfo: [NSLocalizedDescriptionKey: "xHome token alınamadı"])
         }
 
-        var baseUri = "https://xhome.gssv-play-prod.xboxlive.com"
+        var parsedRegions: [RegionOption] = []
         if let settings = homeJson["offeringSettings"] as? [String: Any],
            let regions = settings["regions"] as? [[String: Any]] {
-            if let def = regions.first(where: { ($0["isDefault"] as? Bool) == true }),
-               let uri = def["baseUri"] as? String {
-                baseUri = uri
-            } else if let uri = regions.first?["baseUri"] as? String {
-                baseUri = uri
+            for r in regions {
+                guard let rawUri = r["baseUri"] as? String, !rawUri.isEmpty else { continue }
+                let cleanUri = rawUri.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let fallbackName = cleanUri
+                    .replacingOccurrences(of: "https://", with: "")
+                    .replacingOccurrences(of: "http://", with: "")
+                    .components(separatedBy: ".").first ?? "Region"
+                let name = (r["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
+                let isDef = (r["isDefault"] as? Bool) == true
+                parsedRegions.append(RegionOption(name: name, baseUri: cleanUri, isDefault: isDef))
             }
         }
+        let picked = pickRegion(from: parsedRegions, preferred: preferredRegionUri)
 
         self.xHomeToken = gsToken
-        self.xHomeBaseUri = baseUri
+        self.availableRegions = parsedRegions
+        self.xHomeBaseUri = picked.baseUri
+        self.xHomeRegionName = picked.name
         self.xHomeFetchedAt = Date()
         self.lastError = nil
     }

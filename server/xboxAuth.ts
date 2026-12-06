@@ -1,10 +1,29 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { Msal, TokenStore, Xal } from 'xal-node'
-import type { XboxAuthStatus, XboxConsoleInfo } from '../shared/types.js'
+import type { XboxAuthStatus, XboxConsoleInfo, XboxRegionInfo } from '../shared/types.js'
 
 const DATA_DIR = path.resolve(process.cwd(), 'data')
 const TOKEN_FILE = path.join(DATA_DIR, '.xbox.tokens.json')
+const REGION_FILE = path.join(DATA_DIR, '.xbox.region.json')
+const DEFAULT_XHOME_URI = 'https://xhome.gssv-play-prod.xboxlive.com'
+
+function pickXHomeRegion(
+  regions: XboxRegionInfo[],
+  preferredUri: string
+): { name: string; baseUri: string } {
+  const pref = preferredUri.trim().replace(/\/+$/, '')
+  if (pref) {
+    const matched = regions.find((r) => r.baseUri.replace(/\/+$/, '') === pref)
+    if (matched) return { name: matched.name, baseUri: matched.baseUri }
+  }
+  const def = regions.find((r) => r.isDefault)
+  if (def) return { name: def.name, baseUri: def.baseUri }
+  const eu = regions.find((r) => /westeurope|northeurope|uksouth|weu\.|neu\.|uks\./i.test(`${r.name} ${r.baseUri}`))
+  if (eu) return { name: eu.name, baseUri: eu.baseUri }
+  if (regions.length > 0) return { name: regions[0].name, baseUri: regions[0].baseUri }
+  return { name: '', baseUri: DEFAULT_XHOME_URI }
+}
 
 function getDeviceInfoHeader(prefer720p = true): string {
   return JSON.stringify({
@@ -50,6 +69,9 @@ export class XboxAuthManager {
 
   private xHomeToken = ''
   private xHomeBaseUri = ''
+  private xHomeRegionName = ''
+  private availableRegions: XboxRegionInfo[] = []
+  private preferredRegionUri = ''
   private tokenFetchedAt = 0
   private lastError: string | undefined
 
@@ -62,26 +84,73 @@ export class XboxAuthManager {
     this.tokenStore.load(TOKEN_FILE, true)
     this.msal = new Msal(this.tokenStore)
     this.xal = new Xal(this.tokenStore)
+    try {
+      if (fs.existsSync(REGION_FILE)) {
+        const saved = JSON.parse(fs.readFileSync(REGION_FILE, 'utf8')) as { preferredRegionUri?: string }
+        if (typeof saved?.preferredRegionUri === 'string') {
+          this.preferredRegionUri = saved.preferredRegionUri.trim()
+        }
+      }
+    } catch {
+      // ignore
+    }
 
-    // Attempt background token hydration if token file already exists
-    if (this.tokenStore.hasValidAuthTokens()) {
-      this.refreshStreamingTokens().catch((err) => {
-        console.warn('[XboxAuth] Kayıtlı token yenilenemedi:', err?.message || err)
-      })
+      // Attempt background token hydration whenever a saved MSAL/XAL refresh token exists (matches iPad!)
+      if (this.tokenStore.getAuthenticationMethod() !== 'none') {
+        this.refreshStreamingTokens().catch((err) => {
+          console.warn('[XboxAuth] Kayıtlı token yenilenemedi:', err?.message || err)
+        })
+      }
+    }
+
+  private savePreferredRegion() {
+    try {
+      fs.writeFileSync(
+        REGION_FILE,
+        JSON.stringify({ preferredRegionUri: this.preferredRegionUri }, null, 2),
+        'utf8'
+      )
+    } catch {
+      // ignore
     }
   }
 
   getStatus(): XboxAuthStatus {
     const method = this.tokenStore.getAuthenticationMethod()
-    const hasSaved = this.tokenStore.hasValidAuthTokens()
+    const hasSaved = method !== 'none' || this.tokenStore.hasValidAuthTokens()
     return {
       authenticated: hasSaved || Boolean(this.xHomeToken),
       hasXHomeToken: Boolean(this.xHomeToken && this.xHomeBaseUri),
+      regionName: this.xHomeRegionName || undefined,
       regionHost: this.xHomeBaseUri || undefined,
+      preferredRegionUri: this.preferredRegionUri || undefined,
+      regions: this.availableRegions.length > 0 ? this.availableRegions : undefined,
       method: method === 'none' ? undefined : method,
       error: this.lastError,
       pendingAuth: this.pendingAuth,
     }
+  }
+
+  async setRegion(baseUri: string): Promise<XboxAuthStatus> {
+    const trimmed = baseUri.trim().replace(/\/+$/, '')
+    if (trimmed && this.availableRegions.length > 0) {
+      const valid = this.availableRegions.find((r) => r.baseUri.replace(/\/+$/, '') === trimmed)
+      if (!valid) {
+        throw new Error('Geçersiz xHome bölgesi')
+      }
+      this.preferredRegionUri = valid.baseUri
+    } else {
+      this.preferredRegionUri = trimmed
+    }
+    this.savePreferredRegion()
+    if (this.availableRegions.length > 0) {
+      const picked = pickXHomeRegion(this.availableRegions, this.preferredRegionUri)
+      this.xHomeBaseUri = picked.baseUri
+      this.xHomeRegionName = picked.name
+    } else if (this.tokenStore.getAuthenticationMethod() !== 'none') {
+      await this.refreshStreamingTokens()
+    }
+    return this.getStatus()
   }
 
   async startDeviceCodeLogin(): Promise<XboxAuthStatus> {
@@ -121,10 +190,14 @@ export class XboxAuthManager {
     this.tokenStore.removeAll()
     this.xHomeToken = ''
     this.xHomeBaseUri = ''
+    this.xHomeRegionName = ''
+    this.availableRegions = []
+    this.preferredRegionUri = ''
     this.pendingAuth = undefined
     this.lastError = undefined
     try {
       if (fs.existsSync(TOKEN_FILE)) fs.unlinkSync(TOKEN_FILE)
+      if (fs.existsSync(REGION_FILE)) fs.unlinkSync(REGION_FILE)
     } catch {
       // ignore
     }
@@ -136,17 +209,71 @@ export class XboxAuthManager {
       throw new Error('Xbox hesabı bağlı değil. Önce Microsoft hesabınızla giriş yapın.')
     }
 
-    const tokens =
-      method === 'msal'
-        ? await this.msal.getStreamingTokens()
-        : await this.xal.getStreamingTokens()
+    // Match NativeXboxAuth.swift 1:1 on MSAL: call xHome login directly without triggering
+    // failing xCloud (`xgpuweb`/`xgpuwebf2p`) 403 requests in unsupported countries.
+    if (method === 'msal') {
+      const gssv = await this.msal.getGssvToken()
+      const gssvJwt = gssv?.data?.Token
+      if (!gssvJwt) {
+        throw new Error('Xbox XSTS GSSV token alınamadı')
+      }
+      const res = await fetch(`${DEFAULT_XHOME_URI}/v2/login/user`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-gssv-client': 'XboxComBrowser',
+        },
+        body: JSON.stringify({
+          token: gssvJwt,
+          offeringId: 'xhome',
+        }),
+      })
+      if (!res.ok) {
+        throw new Error(`xHome giriş hatası (HTTP ${res.status})`)
+      }
+      const homeJson = (await res.json()) as {
+        gsToken?: string
+        offeringSettings?: {
+          regions?: Array<{ name?: string; baseUri?: string; isDefault?: boolean }>
+        }
+      }
+      if (!homeJson?.gsToken) {
+        throw new Error('xHome (Remote Play) token alınamadı. Konsolda Uzaktan Özellikler açık mı?')
+      }
+      const regions: XboxRegionInfo[] = (homeJson.offeringSettings?.regions || [])
+        .filter((r): r is { name?: string; baseUri: string; isDefault?: boolean } => Boolean(r?.baseUri))
+        .map((r) => ({
+          name: r.name || r.baseUri.replace(/^https?:\/\//, '').split('.')[0] || 'Region',
+          baseUri: r.baseUri.replace(/\/+$/, ''),
+          isDefault: Boolean(r.isDefault),
+        }))
+      const picked = pickXHomeRegion(regions, this.preferredRegionUri)
+      this.xHomeToken = homeJson.gsToken
+      this.availableRegions = regions
+      this.xHomeBaseUri = picked.baseUri
+      this.xHomeRegionName = picked.name
+      this.tokenFetchedAt = Date.now()
+      this.lastError = undefined
+      return
+    }
 
+    const tokens = await this.xal.getStreamingTokens()
     if (!tokens?.xHomeToken?.data?.gsToken) {
       throw new Error('xHome (Remote Play) token alınamadı. Konsolda Uzaktan Özellikler açık mı?')
     }
-
+    const rawRegions = tokens.xHomeToken.data.offeringSettings?.regions || []
+    const regions: XboxRegionInfo[] = rawRegions
+      .filter((r) => Boolean(r?.baseUri))
+      .map((r) => ({
+        name: r.name || r.baseUri.replace(/^https?:\/\//, '').split('.')[0] || 'Region',
+        baseUri: r.baseUri.replace(/\/+$/, ''),
+        isDefault: Boolean(r.isDefault),
+      }))
+    const picked = pickXHomeRegion(regions, this.preferredRegionUri)
     this.xHomeToken = tokens.xHomeToken.data.gsToken
-    this.xHomeBaseUri = tokens.xHomeToken.getDefaultRegion().baseUri
+    this.availableRegions = regions
+    this.xHomeBaseUri = picked.baseUri
+    this.xHomeRegionName = picked.name
     this.tokenFetchedAt = Date.now()
     this.lastError = undefined
   }

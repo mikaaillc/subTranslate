@@ -336,6 +336,16 @@ app.post('/api/xbox/auth/logout', async (_req, res) => {
   res.json(xboxAuth.getStatus())
 })
 
+app.put('/api/xbox/region', async (req, res) => {
+  try {
+    const { baseUri = '' } = (req.body || {}) as { baseUri?: string }
+    const status = await xboxAuth.setRegion(String(baseUri))
+    res.json(status)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
 app.get('/api/xbox/consoles', async (_req, res) => {
   try {
     const consoles = await xboxAuth.listConsoles()
